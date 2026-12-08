@@ -2,10 +2,13 @@
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>ELEGOO Centauri Carbon — Print Farm & Live Slicer</title>
-<link rel="stylesheet" href="style.css" />
-
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>ELEGOO Centauri Carbon Pro — Print Farm</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="style.css" />
   <script type="importmap">
   {
     "imports": {
@@ -18,48 +21,66 @@
 <body>
   <div id="canvas-container"></div>
 
-  <!-- HUD HAUT COMPACT -->
-  <div id="top-hud">
-    <div class="hud-row">
-      <div class="brand">
-        <span class="brand-badge">ELEGOO</span>
-        <span>Centauri AMS</span>
-      </div>
-      <div class="farm-strip" id="farm-tabs"></div>
-      <div class="stats-mini">
+  <!-- BARRE HAUTE MINIMALISTE (1 LIGNE) -->
+  <header id="top-hud">
+    <div class="hud-top-bar">
+      <div class="stats-pill">
         <span class="stat-money" id="hud-money">180 €</span>
+        <span class="stat-sep">•</span>
         <span class="stat-rep" id="hud-rep">⭐ 4.5</span>
       </div>
+
+      <button class="trend-pill" id="hud-trend" title="Voir les tendances marché">
+        📈 Cosplay +25%
+      </button>
+
+      <div class="hud-actions">
+        <button class="icon-btn active" id="btn-wakelock" title="Anti-verrouillage écran">💡</button>
+        <button class="icon-btn" id="btn-fullscreen" title="Plein écran">⛶</button>
+        <button class="icon-btn" id="btn-quick-settings" title="Options rapides">⚙️</button>
+      </div>
     </div>
-    <div class="hud-row" style="padding: 5px 8px;">
-      <div class="farm-strip">
-        <button class="pill-btn active" data-cam="caisson">🖨️ Caisson</button>
-        <button class="pill-btn" data-cam="buse">🎥 Buse Live</button>
-        <button class="pill-btn" data-cam="plateau">📐 Plateau</button>
-        <button class="pill-btn" data-cam="vitrine">🏆 Vitrine</button>
-        <button class="pill-btn" data-cam="atelier">🏭 Farm</button>
-      </div>
-      <div class="farm-strip">
-        <button class="pill-btn" id="btn-door" title="Ouvrir/Fermer porte">🚪</button>
-        <button class="pill-btn" id="btn-light" title="Jour / Nuit">☀️</button>
-        <button class="pill-btn" id="btn-sound" title="Audio CoreXY">🔇</button>
-      </div>
+
+    <!-- PILULES MACHINES FLOTTANTES (#1 à #4 MAX) -->
+    <div class="farm-pills-row" id="farm-tabs"></div>
+
+    <!-- MINI MENU OPTIONS RAPIDES (PORTE / JOUR-NUIT / SON) -->
+    <div id="settings-popover" class="popover-menu">
+      <button class="pop-btn" id="btn-door">🚪 Porte vitrée</button>
+      <button class="pop-btn" id="btn-light">☀️ Mode Jour / Nuit</button>
+      <button class="pop-btn" id="btn-sound">🔇 Audio CoreXY</button>
+    </div>
+  </header>
+
+  <!-- BOUTON CAMÉRA FLOTTANT DISCRET -->
+  <div id="cam-floating">
+    <button class="cam-fab" id="btn-cam-toggle" title="Changer de caméra">🎥</button>
+    <div id="cam-menu" class="cam-menu">
+      <button class="cam-opt active" data-cam="caisson">🖨️ Caisson</button>
+      <button class="cam-opt" data-cam="buse">🔬 Buse Live</button>
+      <button class="cam-opt" data-cam="plateau">📐 Plateau</button>
+      <button class="cam-opt" data-cam="vitrine">🏆 Vitrine</button>
+      <button class="cam-opt" data-cam="atelier">🏭 Farm</button>
     </div>
   </div>
 
+  <!-- TOASTS DE NOTIFICATION -->
   <div id="toast-container"></div>
 
-  <!-- BARRE BASSE -->
-  <div id="bottom-hud">
+  <!-- ZONE BASSE : CARTE FIN DE PRINT + BARRE PROGRESSION + 5 ONGLETS -->
+  <footer id="bottom-shell">
+    <!-- CARTE CONTEXTUELLE "PIÈCE TERMINÉE" (VISIBLE UNIQUEMENT À 100%) -->
     <div id="finish-bar">
-      <button class="btn-success" id="btn-ship">📦 Livrer</button>
-      <button class="btn-warn" id="btn-sell-direct">💶 Vendre</button>
+      <button class="btn-success" id="btn-ship">📦 Carton Client</button>
+      <button class="btn-warn" id="btn-to-shop">🛒 Boutique</button>
       <button class="btn-purple" id="btn-showcase">🏆 Exposer</button>
       <button class="btn-ghost" id="btn-timelapse">🎬 Timelapse</button>
       <button class="btn-ghost" id="btn-inspect">🔄 360°</button>
-      <button class="btn-ghost" id="btn-clean">🧹</button>
+      <button class="btn-ghost" id="btn-clean" title="Vider le plateau">🧹</button>
     </div>
-    <div id="quick-bar">
+
+    <!-- MINI BARRE STATUT & PROGRESSION DE LA MACHINE ACTIVE -->
+    <div id="status-strip">
       <span class="status-dot" id="hud-status-dot"></span>
       <div class="prog-wrap">
         <div class="prog-top">
@@ -68,25 +89,53 @@
         </div>
         <div class="prog-track"><div class="prog-fill" id="quick-prog-fill"></div></div>
       </div>
-      <button class="btn-primary" id="btn-open-panel">🎛️ Klipper & Business</button>
+      <span class="kmode-badge" id="hud-kmode-badge">⚖️ 100%</span>
     </div>
-  </div>
 
-  <!-- TIROIR PRINCIPAL -->
-  <div id="drawer">
+    <!-- BARRE DE NAVIGATION 5 ONGLETS (STYLE APP MOBILE) -->
+    <nav id="bottom-nav">
+      <button class="nav-btn" data-tab="atelier">
+        <span class="nav-ico">🖨️</span>
+        <span class="nav-lbl">Atelier</span>
+      </button>
+      <button class="nav-btn" data-tab="clients">
+        <span class="nav-ico">💼</span>
+        <span class="nav-lbl">Clients</span>
+        <span class="nav-badge" id="badge-orders"></span>
+      </button>
+      <button class="nav-btn" data-tab="boutique">
+        <span class="nav-ico">🛒</span>
+        <span class="nav-lbl">Boutique</span>
+        <span class="nav-badge" id="badge-shop"></span>
+      </button>
+      <button class="nav-btn" data-tab="farm">
+        <span class="nav-ico">🏭</span>
+        <span class="nav-lbl">Farm</span>
+      </button>
+      <button class="nav-btn" data-tab="bilan">
+        <span class="nav-ico">📊</span>
+        <span class="nav-lbl">Bilan</span>
+      </button>
+    </nav>
+  </footer>
+
+  <!-- VOILE DE FERMETURE (PORTRAIT) -->
+  <div id="drawer-backdrop"></div>
+
+  <!-- TIROIR (PORTRAIT) / PANNEAU LATÉRAL DROIT (PAYSAGE) -->
+  <aside id="drawer">
     <div class="drawer-header">
-      <div class="drawer-tabs">
-        <button class="tab-btn active" data-tab="print">🖨️ Imprimer & AMS</button>
-        <button class="tab-btn" data-tab="orders">💼 Clients <span id="badge-orders"></span></button>
-        <button class="tab-btn" data-tab="farm">🏭 Farm & Shop</button>
-        <button class="tab-btn" data-tab="filaments">🎨 Bobines</button>
-      </div>
-      <button class="btn-ghost" id="btn-close-panel" style="padding:5px 9px;">✕</button>
+      <div class="drawer-title" id="drawer-title">🖨️ Atelier</div>
+      <button class="icon-btn" id="btn-close-panel" title="Fermer">✕</button>
     </div>
 
     <div class="drawer-body">
-      <!-- ONGLET IMPRESSION & AMS -->
-      <div class="tab-pane active" id="tab-print">
+      <!-- ==================== 1. ONGLET ATELIER ==================== -->
+      <section class="tab-pane active" id="tab-atelier">
+        <div class="machine-banner" id="machine-specs-line">
+          <span>🖨️ Centauri #1 • Buse 0.4mm • PEI Or</span>
+        </div>
+
         <div class="telemetry-grid">
           <div class="tel-item"><div class="tel-val" id="tel-nozzle">24°C</div><div class="tel-lbl">Buse</div></div>
           <div class="tel-item"><div class="tel-val" id="tel-bed">22°C</div><div class="tel-lbl">Plateau</div></div>
@@ -94,11 +143,60 @@
           <div class="tel-item"><div class="tel-val" id="tel-eta">--:--</div><div class="tel-lbl">Restant</div></div>
         </div>
 
-        <!-- BOÎTIER MULTI-BOBINES AMS -->
-        <div class="card" style="padding:8px;">
+        <!-- PILOTAGE KLIPPER EN DIRECT -->
+        <div class="card">
+          <div class="card-head-row">
+            <span class="section-title">⚡ Mode Klipper Live</span>
+            <span class="muted-small" id="klipper-mode-desc">Équilibré (100%)</span>
+          </div>
+          <div class="kmode-grid">
+            <button class="kmode-btn" data-kmode="silent">🐢 75%</button>
+            <button class="kmode-btn active" data-kmode="standard">⚖️ 100%</button>
+            <button class="kmode-btn" data-kmode="sport">🏎️ 130%</button>
+            <button class="kmode-btn" data-kmode="ludicrous">🚀 160%</button>
+          </div>
+        </div>
+
+        <!-- CONTRÔLES IMPRESSION -->
+        <div class="row-controls">
+          <button class="btn-primary" id="btn-start-print" style="flex:2;justify-content:center;">▶ Trancher & Imprimer</button>
+          <button class="btn-ghost" id="btn-pause-print" style="flex:1;">⏸ Pause</button>
+          <button class="btn-danger" id="btn-cancel-print" style="flex:1;">⏹ Stop</button>
+        </div>
+
+        <!-- MAINTENANCE BUSE, IPA & POOP CHUTE -->
+        <div class="card maint-grid">
+          <div class="maint-block">
+            <div class="card-head-row" style="margin-bottom:3px;font-size:11px;">
+              <span>🔧 Buse</span>
+              <strong id="nozzle-wear-text">100%</strong>
+            </div>
+            <div class="prog-track"><div class="prog-fill" id="nozzle-wear-fill" style="width:100%;"></div></div>
+            <button class="btn-ghost btn-xs" id="btn-maint-nozzle" style="margin-top:6px;width:100%;">🧹 Entretien (15 €)</button>
+          </div>
+
+          <div class="maint-block">
+            <div class="card-head-row" style="margin-bottom:3px;font-size:11px;">
+              <span>🧽 Plateau PEI</span>
+              <strong id="pei-clean-text">100%</strong>
+            </div>
+            <div class="prog-track"><div class="prog-fill" id="pei-clean-fill" style="width:100%;background:#38bdf8;"></div></div>
+            <button class="btn-ghost btn-xs" id="btn-clean-ipa" style="margin-top:6px;width:100%;">🧴 Alcool IPA (Gratuit)</button>
+          </div>
+
+          <div class="maint-block full-row">
+            <div class="card-head-row" style="margin-bottom:0;">
+              <span style="font-size:11px;">🗑️ Bac de purge (Poop Chute) : <strong id="poop-count-text">0 / 12</strong></span>
+              <button class="btn-ghost btn-xs" id="btn-empty-poop">Vider le bac</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BOÎTIER AMS 4 BOBINES -->
+        <div class="card">
           <div class="card-head-row">
             <span class="section-title" style="color:#38bdf8;">🌈 Boîtier AMS 4 Bobines</span>
-            <span class="muted-small" id="ams-purge-info">Purge auto : 0g</span>
+            <span class="muted-small" id="ams-purge-info">Mono-couleur (0g)</span>
           </div>
           <div class="ams-grid">
             <div class="ams-slot">
@@ -110,11 +208,11 @@
               <select id="ams-t2"></select>
             </div>
             <div class="ams-slot">
-              <div class="ams-slot-head"><span>T3 • Méca / Visière</span><span class="swatch" id="sw-t3"></span></div>
+              <div class="ams-slot-head"><span>T3 • Méca</span><span class="swatch" id="sw-t3"></span></div>
               <select id="ams-t3"></select>
             </div>
             <div class="ams-slot">
-              <div class="ams-slot-head"><span>T4 • Secours AMS</span><span class="swatch" id="sw-t4"></span></div>
+              <div class="ams-slot-head"><span>T4 • Secours</span><span class="swatch" id="sw-t4"></span></div>
               <select id="ams-t4"></select>
             </div>
           </div>
@@ -141,26 +239,7 @@
           </div>
         </div>
 
-        <div class="row-controls">
-          <button class="btn-primary" id="btn-start-print" style="flex:2;justify-content:center;">▶ Trancher & Imprimer</button>
-          <button class="btn-ghost" id="btn-pause-print" style="flex:1;">⏸ Pause</button>
-          <button class="btn-danger" id="btn-cancel-print" style="flex:1;">⏹ Stop</button>
-        </div>
-
-        <!-- MAINTENANCE BUSE & ALÉAS -->
-        <div class="card maint-card">
-          <div style="flex:1;min-width:140px;">
-            <div class="card-head-row" style="margin-bottom:3px;font-size:11px;">
-              <span>🔧 État de la buse</span>
-              <strong id="nozzle-wear-text">100% (OK)</strong>
-            </div>
-            <div class="prog-track"><div class="prog-fill" id="nozzle-wear-fill" style="width:100%;"></div></div>
-          </div>
-          <button class="btn-ghost" id="btn-maint-nozzle">🧹 Entretien (15 €)</button>
-          <button class="pill-btn active" id="toggle-realism">⚠️ Aléas : ON</button>
-        </div>
-
-        <!-- SAISIE TEXTE PLAQUE 3D PERSO -->
+        <!-- PLAQUE 3D PERSO -->
         <div id="plaque-text-box" class="card plaque-box" style="display:none;">
           <div class="card-head-row">
             <span class="section-title" style="color:#38bdf8;">🏷️ Texte Plaque 3D (max 14 car.)</span>
@@ -173,7 +252,7 @@
         </div>
 
         <div class="card-head-row">
-          <span class="section-title">11 Modèles HD + Import .STL / .GCODE</span>
+          <span class="section-title">11 Modèles HD + Import</span>
           <div style="display:flex;gap:5px;">
             <label class="pill-btn" style="cursor:pointer;">
               📂 .STL
@@ -186,36 +265,98 @@
           </div>
         </div>
         <div class="model-grid" id="model-grid"></div>
-      </div>
+      </section>
 
-      <!-- ONGLET COMMANDES CLIENTS -->
-      <div class="tab-pane" id="tab-orders">
-        <div class="telemetry-grid" id="finance-summary"></div>
-        <div id="active-order-box"></div>
-        <div class="card-head-row">
-          <span class="section-title">Commandes Clients & VIP Multi-Couleurs</span>
-          <button class="pill-btn" id="btn-refresh-orders">🔄 Nouveaux clients</button>
+      <!-- ==================== 2. ONGLET CLIENTS ==================== -->
+      <section class="tab-pane" id="tab-clients">
+        <div class="subtab-bar">
+          <button class="subtab-btn active" data-subtab="quotes">📋 Devis</button>
+          <button class="subtab-btn" data-subtab="cartons">📦 Cartons <span id="badge-cartons"></span></button>
+          <button class="subtab-btn" data-subtab="reviews">⭐ Avis</button>
         </div>
-        <div id="orders-list" class="stack-col"></div>
-      </div>
 
-      <!-- ONGLET PRINT FARM & SHOP -->
-      <div class="tab-pane" id="tab-farm">
-        <span class="section-title">Parc Machines (Print Farm + AMS)</span>
-        <div class="shop-grid" id="farm-overview"></div>
-        <span class="section-title" style="margin-top:6px;">Améliorations & Filaments Spéciaux</span>
-        <div class="shop-grid" id="shop-upgrades"></div>
-      </div>
+        <div class="subtab-pane active" id="sub-quotes">
+          <div class="card-head-row">
+            <span class="section-title">Demandes B2C & B2B</span>
+            <button class="pill-btn" id="btn-refresh-orders">🔄 Nouveaux clients</button>
+          </div>
+          <div id="quotes-list" class="stack-col"></div>
+        </div>
 
-      <!-- ONGLET BOBINES -->
-      <div class="tab-pane" id="tab-filaments">
-        <span class="section-title">Stock de Filament (Bobines 1 kg)</span>
+        <div class="subtab-pane" id="sub-cartons">
+          <div class="card-head-row">
+            <span class="section-title">Cartons en préparation</span>
+            <span class="muted-small" id="cartons-cap-label">Multi-machines actif</span>
+          </div>
+          <div id="cartons-list" class="stack-col"></div>
+        </div>
+
+        <div class="subtab-pane" id="sub-reviews">
+          <div id="reviews-summary" class="card"></div>
+          <div id="reviews-list" class="stack-col"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 3. ONGLET BOUTIQUE ==================== -->
+      <section class="tab-pane" id="tab-boutique">
+        <div id="market-trend-card" class="card trend-card"></div>
+
+        <div class="card-head-row">
+          <span class="section-title">🛒 Stock Boutique en ligne (Vente auto)</span>
+          <span class="muted-small" id="shop-stock-count">0 pièce(s)</span>
+        </div>
+        <div id="shop-stock-list" class="stack-col"></div>
+
+        <span class="section-title" style="margin-top:6px;">🧵 Stock de Bobines (1 kg)</span>
         <div class="shop-grid" id="spool-list"></div>
-      </div>
+      </section>
+
+      <!-- ==================== 4. ONGLET FARM ==================== -->
+      <section class="tab-pane" id="tab-farm">
+        <span class="section-title">🏭 Parc Machines & Spécialisation</span>
+        <div class="stack-col" id="farm-overview"></div>
+
+        <span class="section-title" style="margin-top:6px;">👷 Apprenti & Automatisation</span>
+        <div id="apprentice-box" class="stack-col"></div>
+
+        <span class="section-title" style="margin-top:6px;">🎨 Filaments Spéciaux à débloquer</span>
+        <div class="shop-grid" id="shop-filaments"></div>
+      </section>
+
+      <!-- ==================== 5. ONGLET BILAN ==================== -->
+      <section class="tab-pane" id="tab-bilan">
+        <span class="section-title">📊 Performance Financière</span>
+        <div class="telemetry-grid" id="finance-summary"></div>
+        <div class="card stack-col" id="finance-breakdown"></div>
+
+        <span class="section-title" style="margin-top:4px;">⚙️ Paramètres de Simulation</span>
+        <div class="card stack-col">
+          <div class="shop-item" style="border:none;padding:4px 0;background:transparent;">
+            <div>
+              <strong>⚠️ Aléas d'atelier</strong>
+              <div class="muted-small">Usure buse, fin de bobine, IPA, porte vitrée, spaghetti</div>
+            </div>
+            <button class="pill-btn active" id="toggle-realism">ON</button>
+          </div>
+          <div class="shop-item" style="border:none;padding:4px 0;background:transparent;">
+            <div>
+              <strong>🏢 Frais d'atelier (Loyer & Élec)</strong>
+              <div class="muted-small">Prélèvement périodique proportionnel au parc machines</div>
+            </div>
+            <button class="pill-btn active" id="toggle-fees">ON</button>
+          </div>
+          <div class="shop-item" style="border:none;padding:4px 0;background:transparent;">
+            <div>
+              <strong>🗑️ Réinitialiser la partie</strong>
+              <div class="muted-small">Efface la sauvegarde locale et recommence à zéro</div>
+            </div>
+            <button class="btn-danger btn-xs" id="btn-reset-save">Reset</button>
+          </div>
+        </div>
+      </section>
     </div>
-  </div>
+  </aside>
 
-<script type="module" src="main.js"></script>
-
+  <script type="module" src="main.js"></script>
 </body>
 </html>

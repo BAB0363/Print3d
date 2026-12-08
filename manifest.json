@@ -1,0 +1,17 @@
+{
+  "name": "ELEGOO Centauri Carbon Pro — Print Farm",
+  "short_name": "Centauri Pro",
+  "description": "Simulateur 3D Print Farm ELEGOO Centauri Carbon, AMS 4 bobines & Business",
+  "start_url": "./index.html",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#090d14",
+  "theme_color": "#0ea5e9",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230b1120'/%3E%3Crect x='24' y='24' width='144' height='144' rx='24' fill='none' stroke='%230ea5e9' stroke-width='12'/%3E%3Cpath d='M60 126h72v12H60zM84 54h24v38l-12 16-12-16z' fill='%2338bdf8'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}
