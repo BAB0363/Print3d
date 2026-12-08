@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FILAMENTS } from './config.js';
 
 // ============================================================================
-// 1. TRANCHEUR GÉOMÉTRIQUE RÉEL (Intersection Triangles × Plan Y + Infill)
+// 1. EXTRACTION DES TRIANGLES & TRANCHAGE SANS TROUS (CONTOURS + INFILL)
 // ============================================================================
 function extractTriangles(group) {
   group.updateMatrixWorld(true);
@@ -10,7 +10,9 @@ function extractTriangles(group) {
   const vA = new THREE.Vector3();
   const vB = new THREE.Vector3();
   const vC = new THREE.Vector3();
-  const invRoot = new THREE.Matrix4().copy(group.parent ? group.parent.matrixWorld : new THREE.Matrix4()).invert();
+  const invRoot = new THREE.Matrix4()
+    .copy(group.parent ? group.parent.matrixWorld : new THREE.Matrix4())
+    .invert();
   const matLocal = new THREE.Matrix4();
 
   group.traverse(obj => {
@@ -65,53 +67,112 @@ function intersectTriPlaneY(t, y) {
   if (pts.length === 4) {
     const dx = pts[2] - pts[0], dz = pts[3] - pts[1];
     const len = Math.hypot(dx, dz);
-    if (len > 0.008) {
+    if (len > 0.004) {
       return { x1: pts[0], z1: pts[1], x2: pts[2], z2: pts[3], len, slot: t.slot, isTravel: false };
     }
   }
   return null;
 }
 
-// Trie les segments par plus proche voisin pour un tracé fluide réaliste de la buse
-function sortSegmentsNearest(segs) {
-  if (segs.length <= 1) return segs;
+// Chaîne les segments bout à bout et fusionne les micro-segments alignés (0 trou, tracé ultra-fluide)
+function chainAndSimplifySegments(segs, slot) {
+  if (segs.length === 0) return [];
   const used = new Uint8Array(segs.length);
-  const out = [];
-  let curX = segs[0].x1, curZ = segs[0].z1;
+  const chains = [];
 
-  for (let k = 0; k < segs.length; k++) {
-    let bestIdx = -1;
-    let bestDist = Infinity;
-    let flip = false;
+  for (let start = 0; start < segs.length; start++) {
+    if (used[start]) continue;
+    used[start] = 1;
+    const s0 = segs[start];
+    const poly = [{ x: s0.x1, z: s0.z1 }, { x: s0.x2, z: s0.z2 }];
 
-    for (let i = 0; i < segs.length; i++) {
-      if (used[i]) continue;
-      const s = segs[i];
-      const d1 = (s.x1 - curX) * (s.x1 - curX) + (s.z1 - curZ) * (s.z1 - curZ);
-      if (d1 < bestDist) { bestDist = d1; bestIdx = i; flip = false; if (d1 < 0.0004) break; }
-      const d2 = (s.x2 - curX) * (s.x2 - curX) + (s.z2 - curZ) * (s.z2 - curZ);
-      if (d2 < bestDist) { bestDist = d2; bestIdx = i; flip = true; if (d2 < 0.0004) break; }
+    // Prolonge la polyligne tant qu'un segment voisin se raccorde proprement
+    let growing = true;
+    while (growing) {
+      growing = false;
+      const tail = poly[poly.length - 1];
+      let bestIdx = -1;
+      let bestDistSq = 0.0016; // tolérance ~0.04 unité
+      let flip = false;
+
+      for (let i = 0; i < segs.length; i++) {
+        if (used[i]) continue;
+        const s = segs[i];
+        const d1 = (s.x1 - tail.x) ** 2 + (s.z1 - tail.z) ** 2;
+        if (d1 < bestDistSq) { bestDistSq = d1; bestIdx = i; flip = false; if (d1 < 1e-6) break; }
+        const d2 = (s.x2 - tail.x) ** 2 + (s.z2 - tail.z) ** 2;
+        if (d2 < bestDistSq) { bestDistSq = d2; bestIdx = i; flip = true; if (d2 < 1e-6) break; }
+      }
+
+      if (bestIdx !== -1) {
+        used[bestIdx] = 1;
+        const chosen = segs[bestIdx];
+        poly.push(flip ? { x: chosen.x1, z: chosen.z1 } : { x: chosen.x2, z: chosen.z2 });
+        growing = true;
+      }
     }
-    if (bestIdx === -1) break;
-    used[bestIdx] = 1;
-    const chosen = segs[bestIdx];
-    const seg = flip
-      ? { x1: chosen.x2, z1: chosen.z2, x2: chosen.x1, z2: chosen.z1, len: chosen.len, slot: chosen.slot, isTravel: false }
-      : chosen;
 
-    // Si saut important entre deux contours, ajoute un déplacement rapide (travel sans extrusion)
-    const jump = Math.hypot(seg.x1 - curX, seg.z1 - curZ);
-    if (out.length > 0 && jump > 0.06) {
-      out.push({ x1: curX, z1: curZ, x2: seg.x1, z2: seg.z1, len: jump * 0.35, slot: seg.slot, isTravel: true });
+    // Simplifie les points quasi-alignés pour garder la forme exacte sans surcharger la buse
+    const simp = [poly[0]];
+    for (let i = 1; i < poly.length - 1; i++) {
+      const prev = simp[simp.length - 1];
+      const cur = poly[i];
+      const next = poly[i + 1];
+      const d1 = Math.hypot(cur.x - prev.x, cur.z - prev.z);
+      if (d1 < 0.022) continue;
+
+      const ux = (cur.x - prev.x) / d1, uz = (cur.z - prev.z) / d1;
+      const d2 = Math.hypot(next.x - cur.x, next.z - cur.z);
+      if (d2 > 1e-5) {
+        const vx = (next.x - cur.x) / d2, vz = (next.z - cur.z) / d2;
+        // Si presque colinéaire (< ~8°), on saute le point intermédiaire
+        if (ux * vx + uz * vz > 0.990 && d1 + d2 < 0.25) continue;
+      }
+      simp.push(cur);
     }
-    out.push(seg);
-    curX = seg.x2;
-    curZ = seg.z2;
+    simp.push(poly[poly.length - 1]);
+    if (simp.length >= 2) chains.push(simp);
   }
+
+  // Ordonne les chaînes par plus proche voisin pour limiter les déplacements à vide
+  const out = [];
+  const done = new Uint8Array(chains.length);
+  let curX = 0, curZ = 0;
+
+  for (let c = 0; c < chains.length; c++) {
+    let bestC = -1, bestD = Infinity, rev = false;
+    for (let i = 0; i < chains.length; i++) {
+      if (done[i]) continue;
+      const ch = chains[i];
+      const pStart = ch[0], pEnd = ch[ch.length - 1];
+      const dS = (pStart.x - curX) ** 2 + (pStart.z - curZ) ** 2;
+      if (dS < bestD) { bestD = dS; bestC = i; rev = false; }
+      const dE = (pEnd.x - curX) ** 2 + (pEnd.z - curZ) ** 2;
+      if (dE < bestD) { bestD = dE; bestC = i; rev = true; }
+    }
+    if (bestC === -1) break;
+    done[bestC] = 1;
+
+    const pts = rev ? chains[bestC].slice().reverse() : chains[bestC];
+    const jump = Math.hypot(pts[0].x - curX, pts[0].z - curZ);
+    if (out.length > 0 && jump > 0.04) {
+      out.push({ x1: curX, z1: curZ, x2: pts[0].x, z2: pts[0].z, len: jump * 0.35, slot, isTravel: true });
+    }
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
+      if (len > 0.004) {
+        out.push({ x1: pts[i].x, z1: pts[i].z, x2: pts[i + 1].x, z2: pts[i + 1].z, len, slot, isTravel: false });
+      }
+    }
+    curX = pts[pts.length - 1].x;
+    curZ = pts[pts.length - 1].z;
+  }
+
   return out;
 }
 
-// Génère un vrai remplissage zig-zag découpé exactement à l'intérieur des contours
+// Remplissage rectiligne alterné (0° / 90°) connecté en zig-zag continu
 function generateScanlineInfill(contourSegs, layerIdx, spacing = 0.14) {
   if (contourSegs.length < 3) return [];
   const horiz = (layerIdx % 2 === 0);
@@ -131,7 +192,7 @@ function generateScanlineInfill(contourSegs, layerIdx, spacing = 0.14) {
 
   const infill = [];
   let reverse = false;
-  for (let c = minC + spacing * 0.6; c < maxC - spacing * 0.4; c += spacing) {
+  for (let c = minC + spacing * 0.55; c < maxC - spacing * 0.45; c += spacing) {
     const hits = [];
     for (let i = 0; i < contourSegs.length; i++) {
       const s = contourSegs[i];
@@ -149,7 +210,7 @@ function generateScanlineInfill(contourSegs, layerIdx, spacing = 0.14) {
     const pairs = [];
     for (let p = 0; p + 1 < hits.length; p += 2) {
       const v1 = hits[p], v2 = hits[p + 1];
-      if (v2 - v1 > 0.05) pairs.push([v1 + 0.015, v2 - 0.015]);
+      if (v2 - v1 > 0.045) pairs.push([v1 + 0.012, v2 - 0.012]);
     }
     if (reverse) pairs.reverse();
     pairs.forEach(([p1, p2]) => {
@@ -167,19 +228,21 @@ function generateScanlineInfill(contourSegs, layerIdx, spacing = 0.14) {
 
 export function sliceGroupToToolpath(group, desiredLayers, layerHeightMm = 0.20) {
   const tris = extractTriangles(group);
-  if (tris.length === 0) return { layers: [], modelHeight: 1.0, totalLength: 1, isGCode: false };
+  if (tris.length === 0) return { layers: [], modelHeight: 1.0, layerThick: 0.025, totalLength: 1, isGCode: false };
 
   let maxY = 0;
   for (let i = 0; i < tris.length; i++) if (tris[i].maxY > maxY) maxY = tris[i].maxY;
   maxY = Math.max(maxY, 0.05);
 
-  // Garde un nombre de couches optimal pour un slicing quasi-instantané (< 45 ms sur mobile)
-  const layerCount = Math.max(18, Math.min(desiredLayers, layerHeightMm === 0.12 ? 95 : (layerHeightMm === 0.28 ? 48 : 70)));
+  // Nombre de couches équilibré pour un rendu empilé super fin et 100 % fluide sur mobile
+  const targetLayers = layerHeightMm === 0.12 ? 96 : (layerHeightMm === 0.28 ? 46 : 68);
+  const layerCount = Math.max(16, Math.min(desiredLayers || targetLayers, targetLayers));
+  const layerStep = maxY / layerCount;
   const layers = [];
   let grandTotalLen = 0;
 
   for (let l = 0; l < layerCount; l++) {
-    const y = ((l + 0.5) / layerCount) * maxY;
+    const y = (l + 0.5) * layerStep;
     const rawSegs = [];
     for (let i = 0; i < tris.length; i++) {
       const t = tris[i];
@@ -190,39 +253,34 @@ export function sliceGroupToToolpath(group, desiredLayers, layerHeightMm = 0.20)
     }
     if (rawSegs.length === 0) continue;
 
-    // Regroupe par bobine AMS (T1, T2, T3) pour minimiser les changements de couleur
+    // Regroupe par slot AMS (T1, T2, T3)
     const bySlot = [[], [], []];
     rawSegs.forEach(s => bySlot[Math.min(2, s.slot)].push(s));
 
     const layerSegs = [];
+    const isSolidCap = (l <= 1 || l >= layerCount - 2);
+    const infillSpace = isSolidCap ? 0.065 : (layerHeightMm === 0.12 ? 0.14 : 0.17);
+
     for (let sl = 0; sl < 3; sl++) {
       if (bySlot[sl].length === 0) continue;
-      // Limite douce si maillage STL très dense
-      let list = bySlot[sl];
-      if (list.length > 260) {
-        const step = Math.ceil(list.length / 260);
-        list = list.filter((_, idx) => idx % step === 0);
-      }
-      const sortedContours = sortSegmentsNearest(list);
-      layerSegs.push(...sortedContours);
+      const chained = chainAndSimplifySegments(bySlot[sl], sl);
+      layerSegs.push(...chained);
 
-      // Ajoute le remplissage zig-zag interne sur la bobine principale
-      if (sl === 0 || bySlot[0].length === 0) {
-        const inf = generateScanlineInfill(list, l, layerHeightMm === 0.12 ? 0.13 : 0.16);
-        if (inf.length > 0) {
-          const prev = layerSegs[layerSegs.length - 1];
-          if (prev) {
-            const d = Math.hypot(inf[0].x1 - prev.x2, inf[0].z1 - prev.z2);
-            if (d > 0.05) layerSegs.push({ x1: prev.x2, z1: prev.z2, x2: inf[0].x1, z2: inf[0].z1, len: d * 0.35, slot: sl, isTravel: true });
+      // Remplissage interne (dense sur les 2 premières/dernières couches, aéré au cœur)
+      const inf = generateScanlineInfill(bySlot[sl], l, infillSpace);
+      if (inf.length > 0) {
+        const prev = layerSegs[layerSegs.length - 1];
+        if (prev) {
+          const d = Math.hypot(inf[0].x1 - prev.x2, inf[0].z1 - prev.z2);
+          if (d > 0.04) layerSegs.push({ x1: prev.x2, z1: prev.z2, x2: inf[0].x1, z2: inf[0].z1, len: d * 0.35, slot: sl, isTravel: true });
+        }
+        for (let k = 0; k < inf.length; k++) {
+          if (k > 0) {
+            const pSeg = inf[k - 1];
+            const d = Math.hypot(inf[k].x1 - pSeg.x2, inf[k].z1 - pSeg.z2);
+            if (d > 0.04) layerSegs.push({ x1: pSeg.x2, z1: pSeg.z2, x2: inf[k].x1, z2: inf[k].z1, len: d * 0.35, slot: sl, isTravel: true });
           }
-          for (let k = 0; k < inf.length; k++) {
-            if (k > 0) {
-              const pSeg = inf[k - 1];
-              const d = Math.hypot(inf[k].x1 - pSeg.x2, inf[k].z1 - pSeg.z2);
-              if (d > 0.04) layerSegs.push({ x1: pSeg.x2, z1: pSeg.z2, x2: inf[k].x1, z2: inf[k].z1, len: d * 0.35, slot: sl, isTravel: true });
-            }
-            layerSegs.push(inf[k]);
-          }
+          layerSegs.push(inf[k]);
         }
       }
     }
@@ -238,6 +296,7 @@ export function sliceGroupToToolpath(group, desiredLayers, layerHeightMm = 0.20)
   return {
     layers,
     modelHeight: maxY,
+    layerThick: layerStep * 1.18, // chevauchement léger pour zéro espace entre les couches !
     totalLength: Math.max(grandTotalLen, 0.01),
     isGCode: false
   };
@@ -256,7 +315,7 @@ export function parseGCodeToToolpath(text) {
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxZ = 0;
 
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].split(';')[0].trim();
+    const line = lines[i].split(';')[0].trim();
     if (!line) continue;
     if (line.startsWith('G90')) { absXYZ = true; continue; }
     if (line.startsWith('G91')) { absXYZ = false; continue; }
@@ -300,7 +359,6 @@ export function parseGCodeToToolpath(text) {
 
   if (rawLayers.size === 0 || !isFinite(minX)) return null;
 
-  // Normalise sur le plateau PEI (max 2.35 unités)
   const cx = (minX + maxX) * 0.5;
   const cy = (minY + maxY) * 0.5;
   const span = Math.max(maxX - minX, maxY - minY, maxZ, 1);
@@ -311,11 +369,7 @@ export function parseGCodeToToolpath(text) {
   let grandTotalLen = 0;
 
   zKeys.forEach(zk => {
-    let segs = rawLayers.get(zk);
-    if (segs.length > 350) {
-      const step = Math.ceil(segs.length / 350);
-      segs = segs.filter((_, idx) => idx % step === 0);
-    }
+    const segs = rawLayers.get(zk);
     const scaled = [];
     let lLen = 0;
     for (let i = 0; i < segs.length; i++) {
@@ -336,47 +390,54 @@ export function parseGCodeToToolpath(text) {
     }
   });
 
+  const modelH = Math.max(0.1, maxZ * scale);
   return {
     layers,
-    modelHeight: Math.max(0.1, maxZ * scale),
+    modelHeight: modelH,
+    layerThick: (modelH / Math.max(layers.length, 1)) * 1.18,
     totalLength: Math.max(grandTotalLen, 0.01),
     isGCode: true
   };
 }
 
 // ============================================================================
-// 3. RENDU DU FILAMENT EXTRUDÉ EN DIRECT DERRIÈRE LA BUSE (InstancedMesh 3D)
+// 3. RENDU 100 % FILAMENT EXTRUDÉ (BOUDINS OVALES BRILLANTS FAÇON ORCASLICER)
 // ============================================================================
 export class LiveBeadRenderer {
-  constructor(parentGroup, maxBeads = 6000) {
-    this.maxBeads = maxBeads;
+  constructor(parentGroup, maxBeads = 65000) {
+    // Force un grand tampon (65 000 cordons) pour ne JAMAIS effacer les couches précédentes !
+    this.maxBeads = Math.max(maxBeads || 65000, 65000);
     this.count = 0;
     this.dummy = new THREE.Object3D();
     this.tmpColor = new THREE.Color();
 
-    // Géométrie d'un boudin de plastique 3D arrondi (longueur 1 sur X, centré)
-    const geo = new THREE.BoxGeometry(1, 0.024, 0.030);
-    const mat = new THREE.MeshStandardMaterial({
+    // Cylindre 6 faces orienté sur X, section ovale réaliste (1.0 de long, 1.0 de haut, 1.45 de large)
+    const geo = new THREE.CylinderGeometry(0.5, 0.5, 1.0, 6, 1, false);
+    geo.rotateZ(Math.PI / 2);
+
+    const mat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
-      roughness: 0.22,
-      metalness: 0.25,
-      emissive: 0x111111,
-      emissiveIntensity: 0.25
+      roughness: 0.24,
+      metalness: 0.18,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.20
     });
 
-    this.mesh = new THREE.InstancedMesh(geo, mat, maxBeads);
+    this.mesh = new THREE.InstancedMesh(geo, mat, this.maxBeads);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.count = 0;
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
     parentGroup.add(this.mesh);
 
-    // Boudin actif qui s'allonge en temps réel juste derrière la buse (légèrement brillant/chaud)
+    // Cordon chaud actif qui sort en temps réel de la pointe de la buse
     this.activeMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
-      roughness: 0.12,
-      metalness: 0.35,
+      roughness: 0.10,
+      metalness: 0.30,
       emissive: 0x38bdf8,
-      emissiveIntensity: 0.45
+      emissiveIntensity: 0.55
     });
     this.activeBead = new THREE.Mesh(geo, this.activeMat);
     this.activeBead.visible = false;
@@ -389,15 +450,21 @@ export class LiveBeadRenderer {
     this.activeBead.visible = false;
   }
 
-  addBead(x1, z1, x2, z2, y, filamentId, thickness = 1.0) {
+  setVisibleCount(n) {
+    this.mesh.count = Math.min(this.count, Math.max(0, Math.floor(n)));
+  }
+
+  addBead(x1, z1, x2, z2, y, filamentId, layerThick = 0.028) {
     if (this.count >= this.maxBeads) return;
     const dx = x2 - x1, dz = z2 - z1;
     const len = Math.hypot(dx, dz);
-    if (len < 0.003) return;
+    if (len < 0.002) return;
 
+    const width = Math.max(0.026, layerThick * 1.45);
     this.dummy.position.set((x1 + x2) * 0.5, y, (z1 + z2) * 0.5);
     this.dummy.rotation.set(0, -Math.atan2(dz, dx), 0);
-    this.dummy.scale.set(len + 0.012, thickness, thickness);
+    // +width*0.45 sur la longueur pour souder proprement les coins sans micro-fente
+    this.dummy.scale.set(len + width * 0.45, layerThick, width);
     this.dummy.updateMatrix();
     this.mesh.setMatrixAt(this.count, this.dummy.matrix);
 
@@ -411,10 +478,10 @@ export class LiveBeadRenderer {
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
 
-  updateActiveBead(x1, z1, curX, curZ, y, filamentId, thickness = 1.0) {
+  updateActiveBead(x1, z1, curX, curZ, y, filamentId, layerThick = 0.028) {
     const dx = curX - x1, dz = curZ - z1;
     const len = Math.hypot(dx, dz);
-    if (len < 0.003) {
+    if (len < 0.002) {
       this.activeBead.visible = false;
       return;
     }
@@ -422,10 +489,11 @@ export class LiveBeadRenderer {
     this.activeMat.color.setHex(f.color);
     this.activeMat.emissive.setHex(f.color);
 
+    const width = Math.max(0.028, layerThick * 1.55);
     this.activeBead.visible = true;
     this.activeBead.position.set((x1 + curX) * 0.5, y, (z1 + curZ) * 0.5);
     this.activeBead.rotation.set(0, -Math.atan2(dz, dx), 0);
-    this.activeBead.scale.set(len, thickness * 1.08, thickness * 1.08);
+    this.activeBead.scale.set(len, layerThick * 1.05, width);
   }
 
   hideActiveBead() {

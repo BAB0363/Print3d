@@ -1,7 +1,82 @@
 import * as THREE from 'three';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createFilamentMaterial, STATE } from './config.js';
 
-// Police vectorielle 3D pour la Plaque Personnalisée
+// ============================================================================
+// CHARGEUR AUTOMATIQUE DE VRAIS MODÈLES .GLB / .STL HÉBERGÉS SUR GITHUB
+// ============================================================================
+const stlLoader = new STLLoader();
+const gltfLoader = new GLTFLoader();
+const EXTERNAL_CACHE = new Map(); // modelId -> { type, data } | 'loading' | 'none'
+let onExternalModelReady = null;
+
+export function setOnExternalModelReady(cb) {
+  onExternalModelReady = cb;
+}
+
+async function tryFetchExternalModel(modelId) {
+  if (EXTERNAL_CACHE.has(modelId)) return;
+  EXTERNAL_CACHE.set(modelId, 'loading');
+
+  // 1. Essaie d'abord un fichier .glb dans le dossier models/ (ex: models/helmet.glb)
+  try {
+    const resGlb = await fetch(`models/${modelId}.glb`);
+    if (resGlb.ok) {
+      const buf = await resGlb.arrayBuffer();
+      const gltf = await new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
+      EXTERNAL_CACHE.set(modelId, { type: 'glb', data: gltf.scene });
+      if (onExternalModelReady) onExternalModelReady(modelId, 'GLB');
+      return;
+    }
+  } catch (e) {}
+
+  // 2. Sinon essaie un fichier .stl dans models/ (ex: models/helmet.stl)
+  try {
+    const resStl = await fetch(`models/${modelId}.stl`);
+    if (resStl.ok) {
+      const buf = await resStl.arrayBuffer();
+      const geo = stlLoader.parse(buf);
+      geo.computeVertexNormals();
+      // Oriente les STL classiques (axe Z vers le haut -> axe Y Three.js)
+      geo.rotateX(-Math.PI / 2);
+      EXTERNAL_CACHE.set(modelId, { type: 'stl', data: geo });
+      if (onExternalModelReady) onExternalModelReady(modelId, 'STL');
+      return;
+    }
+  } catch (e) {}
+
+  EXTERNAL_CACHE.set(modelId, 'none');
+}
+
+function buildFromExternalCache(cached, mainMat, accentMat, darkMat) {
+  const g = new THREE.Group();
+  if (cached.type === 'stl') {
+    const mesh = new THREE.Mesh(cached.data.clone(), mainMat);
+    mesh.userData.slotIndex = 0;
+    g.add(mesh);
+    return g;
+  }
+  if (cached.type === 'glb') {
+    const clone = cached.data.clone(true);
+    let meshIdx = 0;
+    clone.traverse(obj => {
+      if (obj.isMesh) {
+        const slot = meshIdx % 3;
+        obj.material = slot === 0 ? mainMat : (slot === 1 ? accentMat : darkMat);
+        obj.userData.slotIndex = slot;
+        meshIdx++;
+      }
+    });
+    g.add(clone);
+    return g;
+  }
+  return null;
+}
+
+// ============================================================================
+// POLICE VECTORIELLE 3D POUR LA PLAQUE PERSONNALISÉE
+// ============================================================================
 const FONT_3D = {
   A: [[0,0,0.5,1],[0.5,1,1,0],[0.22,0.38,0.78,0.38]],
   B: [[0,0,0,1],[0,1,0.72,1],[0.72,1,0.9,0.78],[0.9,0.78,0.72,0.52],[0,0.52,0.76,0.52],[0.76,0.52,0.95,0.28],[0.95,0.28,0.76,0],[0,0,0.76,0]],
@@ -588,7 +663,6 @@ export function buildModelForPrinter(p, isMultiColorFn) {
   let baseMin = 120;
 
   if (p.modelId === 'custom_gcode' && p.customGCodePath) {
-    // Pour un .GCODE importé, la pièce est construite 100% par le dépôt des boudins 3D
     p.modelHeight = p.customGCodePath.modelHeight;
     p.modelRadius = 1.0;
     p.totalLayers = p.customGCodePath.layers.length;
@@ -604,14 +678,25 @@ export function buildModelForPrinter(p, isMultiColorFn) {
     baseMin = 140;
   } else {
     const def = MODELS[p.modelId] || MODELS.helmet;
-    group = def.build(mainMat, accentMat, darkMat, p.customText || 'ELEGOO');
     targetSize = def.targetSize;
     baseMin = def.baseMinutes;
+
+    // Vérifie si un vrai .GLB ou .STL existe dans models/<id>.glb ou .stl
+    if (p.modelId !== 'plaque') {
+      const cached = EXTERNAL_CACHE.get(p.modelId);
+      if (cached && cached !== 'loading' && cached !== 'none') {
+        group = buildFromExternalCache(cached, mainMat, accentMat, darkMat);
+      } else {
+        if (!cached) tryFetchExternalModel(p.modelId);
+        group = def.build(mainMat, accentMat, darkMat, p.customText || 'ELEGOO');
+      }
+    } else {
+      group = def.build(mainMat, accentMat, darkMat, p.customText || 'ELEGOO');
+    }
   }
 
-  // Étiquette chaque sous-mesh avec son slot AMS (0=T1, 1=T2, 2=T3) pour le slicer !
   group.traverse(obj => {
-    if (obj.isMesh) {
+    if (obj.isMesh && typeof obj.userData.slotIndex !== 'number') {
       if (obj.material === mainMat) obj.userData.slotIndex = 0;
       else if (obj.material === accentMat) obj.userData.slotIndex = 1;
       else obj.userData.slotIndex = 2;
@@ -622,6 +707,7 @@ export function buildModelForPrinter(p, isMultiColorFn) {
   p.modelHeight = fit.height;
   p.modelRadius = fit.radius;
   p.modelGroup = group;
+  p.modelGroup.visible = true; // Aperçu visible avant le lancement de l'impression
   p.printHolder.add(group);
 
   const multi = isMultiColorFn(p) && p.modelId !== 'custom_stl';
@@ -634,7 +720,7 @@ export function buildModelForPrinter(p, isMultiColorFn) {
   const layerFactor = p.layerHeight === 0.12 ? 1.45 : (p.layerHeight === 0.28 ? 0.72 : 1.0);
   const flowFactor = STATE.highFlowNozzle ? 0.78 : 1.0;
   const multiFactor = multi ? 1.18 : 1.0;
-  p.totalLayers = Math.max(30, Math.round((p.modelHeight / 0.0117) / (p.layerHeight / 0.20)));
+  p.totalLayers = p.layerHeight === 0.12 ? 96 : (p.layerHeight === 0.28 ? 46 : 68);
   p.totalSimSec = Math.round(baseMin * 60 * layerFactor * flowFactor * multiFactor);
 }
 
@@ -650,7 +736,13 @@ export function rebuildShowcase(showcaseGroup, slotsX) {
     const m1 = createFilamentMaterial(item.slots[0], null);
     const m2 = createFilamentMaterial(item.slots[1], null);
     const m3 = createFilamentMaterial(item.slots[2], null);
-    const grp = def.build(m1, m2, m3, item.customText || 'ELEGOO');
+    const cached = EXTERNAL_CACHE.get(item.modelId);
+    let grp;
+    if (cached && cached !== 'loading' && cached !== 'none' && item.modelId !== 'plaque') {
+      grp = buildFromExternalCache(cached, m1, m2, m3);
+    } else {
+      grp = def.build(m1, m2, m3, item.customText || 'ELEGOO');
+    }
     normalizeAndFit(grp, 1.45);
     grp.position.x += slotsX[idx];
     showcaseGroup.add(grp);

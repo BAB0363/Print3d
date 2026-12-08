@@ -9,7 +9,9 @@ import {
 } from './config.js';
 import { initAudio, updateAudio } from './audio.js';
 import { sliceGroupToToolpath, parseGCodeToToolpath } from './slicer.js';
-import { MODELS, disposeGroup, buildModelForPrinter, rebuildShowcase } from './models.js';
+import {
+  MODELS, disposeGroup, buildModelForPrinter, rebuildShowcase, setOnExternalModelReady
+} from './models.js';
 import {
   PRINTERS, SHOWCASE_SLOTS_X, getShowcaseGroup, isMultiColor,
   applyLightingMode, updateAMSSpools, updatePrinterScreen, updatePTFETube,
@@ -56,8 +58,22 @@ controls.target.set(0, 3.1, 0);
 initTextures(renderer);
 initWorkshopAndPrinters(scene, renderer);
 
+// Quand un vrai .GLB/.STL est trouvé dans models/, met automatiquement à jour les machines libres !
+setOnExternalModelReady((modelId, ext) => {
+  PRINTERS.forEach(p => {
+    if (p.status === 'idle' && p.modelId === modelId) {
+      buildModelForPrinter(p, isMultiColor);
+      p.clipPlane.constant = 999;
+      updatePrinterScreen(p);
+    }
+  });
+  rebuildShowcase(getShowcaseGroup(), SHOWCASE_SLOTS_X);
+  const name = MODELS[modelId] ? MODELS[modelId].name : modelId;
+  showToast(`✨ Modèle 3D HD (${ext}) chargé : ${name}`);
+});
+
 // ============================================================================
-// 2. LOGIQUE D'IMPRESSION LIVE (VRAI TRANCHAGE + FILAMENT EN DIRECT)
+// 2. LOGIQUE D'IMPRESSION 100 % FILAMENT EMPILÉ (FAÇON ORCASLICER)
 // ============================================================================
 function getActivePrinter() {
   return PRINTERS[STATE.activePrinterIdx] || PRINTERS[0];
@@ -96,7 +112,7 @@ function startPrint(p) {
     return;
   }
 
-  // Reconstruit la pièce fraîche et lance le VRAI tranchage couche par couche !
+  // Reconstruit la géométrie fraîche, tranche en vrais contours + remplissage
   buildModelForPrinter(p, isMultiColor);
 
   if (p.modelId === 'custom_gcode' && p.customGCodePath) {
@@ -109,6 +125,9 @@ function startPrint(p) {
     showToast('❌ Impossible de trancher ce modèle');
     return;
   }
+
+  // Cache l'aperçu solide : 100 % de la pièce va être imprimée cordon par cordon par la buse !
+  if (p.modelGroup) p.modelGroup.visible = false;
 
   p.totalLayers = p.toolpath.layers.length;
   p.layerIdx = 0;
@@ -134,10 +153,9 @@ function startPrint(p) {
   const elecCost = +((p.totalSimSec / 3600) * 0.35).toFixed(2);
   STATE.totalCosts = +(STATE.totalCosts + elecCost).toFixed(2);
 
-  // Cache entièrement le modèle solide au démarrage (seuls les boudins live apparaissent sur la couche 1)
   p.bedY = NOZZLE_Y - 0.03;
   p.bedGroup.position.y = p.bedY;
-  p.clipPlane.constant = NOZZLE_Y - 0.5;
+  p.clipPlane.constant = NOZZLE_Y + 0.004; // pour la tour de purge uniquement
 
   p.status = 'heating';
   updateAMSSpools(p);
@@ -207,13 +225,13 @@ function cleanBed(p) {
 }
 
 function startTimelapse(p) {
-  if (p.status !== 'done' || (!p.modelGroup && p.modelId !== 'custom_gcode')) return;
+  if (p.status !== 'done' || p.beadRenderer.count === 0) return;
   p.timelapseActive = true;
   p.timelapseT = 0;
   p.inspectMode = false;
   p.printHolder.rotation.y = 0;
   setCameraMode('plateau');
-  showToast('🎬 Replay Timelapse 3 secondes !');
+  showToast('🎬 Replay Timelapse 100% filament !');
 }
 
 function maintainNozzle(p) {
@@ -257,17 +275,18 @@ function addToShowcase(p) {
 }
 
 // ============================================================================
-// 3. MISE À JOUR PHYSIQUE & EXTRUSION POINT PAR POINT SUR LE TOOLPATH
+// 3. MISE À JOUR PHYSIQUE & EXTRUSION FIL PAR FIL (ZÉRO EFFACEMENT)
 // ============================================================================
 function updatePrinterSim(p, dt) {
   const targetDoor = p.doorOpen ? -Math.PI * 0.62 : 0;
   p.doorAngle += (targetDoor - p.doorAngle) * Math.min(1, dt * 7);
   p.doorPivot.rotation.y = p.doorAngle;
 
-  // Replay Timelapse express 3s
+  // Replay Timelapse express : fait repousser chaque fil de plastique en 3 secondes !
   if (p.timelapseActive && p.status === 'done') {
     p.timelapseT += dt / 3.0;
     const t = Math.min(1, p.timelapseT);
+    p.beadRenderer.setVisibleCount(Math.floor(t * p.beadRenderer.count));
     p.bedY = (NOZZLE_Y - 0.03) - t * p.modelHeight;
     p.bedGroup.position.y = p.bedY;
     p.clipPlane.constant = NOZZLE_Y + 0.005;
@@ -276,6 +295,7 @@ function updatePrinterSim(p, dt) {
     updatePTFETube(p);
     if (t >= 1) {
       p.timelapseActive = false;
+      p.beadRenderer.setVisibleCount(p.beadRenderer.count);
       p.clipPlane.constant = 999;
     }
     return { vx: 0, vz: 0 };
@@ -335,7 +355,6 @@ function updatePrinterSim(p, dt) {
     const tp = p.toolpath;
     const prevX = p.nozzleX, prevZ = p.nozzleZ;
 
-    // Pause brève sur la tour de purge lors d'un vrai changement de couleur AMS
     if (p.purgeTimer > 0) {
       p.purgeTimer -= dt;
       p.nozzleX += (-1.18 - p.nozzleX) * Math.min(1, dt * 14);
@@ -345,43 +364,39 @@ function updatePrinterSim(p, dt) {
       vz = (p.nozzleZ - prevZ) / Math.max(dt, 0.001);
     } else {
       const prevProg = p.progress;
-      // Vitesse d'avance le long du vrai tracé (100% synchronisée avec la durée d'impression)
       const unitsPerSimSec = tp.totalLength / Math.max(p.totalSimSec, 60);
       let budget = dt * STATE.simSpeed * unitsPerSimSec;
-      const beadThick = p.layerHeight === 0.12 ? 0.78 : (p.layerHeight === 0.28 ? 1.25 : 1.0);
+      const lThick = tp.layerThick || 0.028;
 
       let safetySteps = 0;
-      while (budget > 0 && p.layerIdx < tp.layers.length && safetySteps < 600) {
+      while (budget > 0 && p.layerIdx < tp.layers.length && safetySteps < 900) {
         safetySteps++;
         const layer = tp.layers[p.layerIdx];
         const seg = layer.segments[p.segIdx];
 
         if (!seg) {
-          // Fin de couche : on passe à la couche supérieure !
+          // On passe simplement à la couche supérieure SANS effacer les cordons dessous !
           p.layerIdx++;
           p.segIdx = 0;
           p.segDist = 0;
-          // Pour les modèles solides (non .GCODE), on vide les boudins de la couche finie car le solide PBR dessous prend le relais !
-          if (!tp.isGCode) p.beadRenderer.clear();
           continue;
         }
 
-        // Changement de couleur AMS en temps réel si la sous-pièce change de slot !
+        // Changement de couleur AMS en direct
         if (!seg.isTravel && seg.slot !== p.activeSlot && isMultiColor(p)) {
           p.activeSlot = seg.slot;
           const fNew = FILAMENTS[p.slots[p.activeSlot]] || FILAMENTS.pla_blue;
           p.moltenDot.material.color.setHex(fNew.color);
           p.purgeTowerMat.color.setHex(fNew.color);
           updateAMSSpools(p);
-          p.purgeTimer = 0.35;
+          p.purgeTimer = 0.30;
           break;
         }
 
         const remSeg = seg.len - p.segDist;
         if (budget >= remSeg) {
-          // Segment terminé : on fige le boudin 3D sur la couche en cours !
           if (!seg.isTravel) {
-            p.beadRenderer.addBead(seg.x1, seg.z1, seg.x2, seg.z2, layer.y, p.slots[seg.slot], beadThick);
+            p.beadRenderer.addBead(seg.x1, seg.z1, seg.x2, seg.z2, layer.y, p.slots[seg.slot], lThick);
           }
           budget -= remSeg;
           p.traveledDist += remSeg;
@@ -390,7 +405,6 @@ function updatePrinterSim(p, dt) {
           p.segIdx++;
           p.segDist = 0;
         } else {
-          // En cours de tracé sur ce segment : la buse glisse et le boudin chaud s'allonge derrière elle !
           p.segDist += budget;
           p.traveledDist += budget;
           const u = p.segDist / Math.max(seg.len, 1e-5);
@@ -398,7 +412,7 @@ function updatePrinterSim(p, dt) {
           p.nozzleZ = seg.z1 + (seg.z2 - seg.z1) * u;
 
           if (!seg.isTravel) {
-            p.beadRenderer.updateActiveBead(seg.x1, seg.z1, p.nozzleX, p.nozzleZ, layer.y, p.slots[seg.slot], beadThick);
+            p.beadRenderer.updateActiveBead(seg.x1, seg.z1, p.nozzleX, p.nozzleZ, layer.y, p.slots[seg.slot], lThick);
             p.moltenDot.visible = true;
           } else {
             p.beadRenderer.hideActiveBead();
@@ -408,28 +422,15 @@ function updatePrinterSim(p, dt) {
         }
       }
 
-      // Progression exacte & position du plateau Z
       p.progress = Math.min(1, p.traveledDist / tp.totalLength);
       p.elapsedSimSec = p.progress * p.totalSimSec;
       p.currentLayer = Math.min(p.totalLayers, p.layerIdx + 1);
 
       const curLayer = tp.layers[Math.min(p.layerIdx, tp.layers.length - 1)];
-      const prevLayerY = p.layerIdx > 0 ? tp.layers[p.layerIdx - 1].y : 0;
+      // La pointe de la buse (NOZZLE_Y) touche exactement le dessus du cordon en cours !
+      p.bedY = (NOZZLE_Y - 0.03) - (curLayer.y + lThick * 0.45);
+      p.clipPlane.constant = NOZZLE_Y + 0.004;
 
-      // Le plateau descend exactement à la hauteur de la couche en cours
-      p.bedY = (NOZZLE_Y - 0.03) - curLayer.y;
-
-      // Le modèle solide PBR n'est révélé QUE jusqu'à la couche précédente terminée :
-      // la couche active est dessinée 100% en direct par la buse !
-      if (!tp.isGCode) {
-        if (p.layerIdx === 0) {
-          p.clipPlane.constant = NOZZLE_Y - curLayer.y - 0.02;
-        } else {
-          p.clipPlane.constant = NOZZLE_Y - (curLayer.y - prevLayerY) + 0.002;
-        }
-      }
-
-      // Consommation filament, coûts & usure buse
       const curFilId = p.slots[p.activeSlot];
       const fCur = FILAMENTS[curFilId] || FILAMENTS.pla_blue;
       const modelDef = MODELS[p.modelId] || { grams: 80 };
@@ -465,14 +466,13 @@ function updatePrinterSim(p, dt) {
       vz = (p.nozzleZ - prevZ) / Math.max(dt, 0.001);
       p.amsSpools[p.activeSlot].rotation.x += dt * (0.9 + Math.min(STATE.simSpeed * 0.02, 4));
 
-      // Fin de l'impression !
+      // Fin de l'impression : on garde 100 % des vrais cordons de filament empilés !
       if (p.layerIdx >= tp.layers.length) {
         p.progress = 1;
         p.currentLayer = p.totalLayers;
         p.status = 'done';
         p.moltenDot.visible = false;
         p.beadRenderer.hideActiveBead();
-        if (!tp.isGCode) p.beadRenderer.clear();
         p.doorOpen = true;
         p.clipPlane.constant = 999;
         saveState();
@@ -541,7 +541,7 @@ function setCameraMode(mode, instant = false) {
   } else if (mode === 'buse') {
     const nw = new THREE.Vector3(px + p.nozzleX, NOZZLE_Y, p.nozzleZ);
     camTargetGoal.copy(nw);
-    camPosGoal.set(nw.x + 1.15, nw.y + 0.72, nw.z + 1.85);
+    camPosGoal.set(nw.x + 1.05, nw.y + 0.65, nw.z + 1.75);
     prevNozzleWorld.copy(nw);
     nozzleTrackingInit = true;
   } else if (mode === 'vitrine') {
@@ -576,6 +576,7 @@ function handleSTLUpload(file) {
     try {
       const geo = stlLoader.parse(ev.target.result);
       geo.computeVertexNormals();
+      geo.rotateX(-Math.PI / 2); // oriente Z-up STL vers Y-up Three.js
       p.customSTLGeo = geo;
       p.customSTLName = file.name.replace(/\.stl$/i, '');
       p.modelId = 'custom_stl';
@@ -819,7 +820,6 @@ function refreshUI() {
   updateLiveTelemetry(p);
 }
 
-// Connecte les callbacks entre business.js et main.js
 initBusinessHooks({
   getActivePrinter, cleanBed, setCameraMode, openDrawer, closeDrawer,
   refreshUI, selectPrinter, getPurgeGrams
@@ -977,7 +977,6 @@ function animate() {
   const activeP = getActivePrinter();
   updateAudio(activeP, activeVel.vx, activeVel.vz, STATE.soundOn);
 
-  // Suivi fluide caméra Buse Live
   if (STATE.camMode === 'buse') {
     const curNozzle = new THREE.Vector3(activeP.root.position.x + activeP.nozzleX, NOZZLE_Y, activeP.nozzleZ);
     if (nozzleTrackingInit && !camTransitioning) {
